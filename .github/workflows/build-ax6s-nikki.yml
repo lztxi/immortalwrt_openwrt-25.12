@@ -7,6 +7,12 @@ on:
       - 'ax6s-immortalwrt-25.12-nikki.config'
       - 'files/**'
       - '.github/workflows/build-ax6s-nikki.yml'
+  # 定时器: push 只在你改本仓库文件时触发, 而 nikki feed / mihomo 上游
+  # 更新时本仓库是毫无变动的, 不加定时器就永远"自动"不起来。
+  # cron 用的是 UTC, 下面这行 = 北京时间每周一早上 5 点。
+  # 不需要自动重编就把这两行注释掉; 注意 Actions 用量, 每次约 1.5~3 小时。
+  schedule:
+    - cron: '0 21 * * 0'
 
 env:
   REPO_URL: https://github.com/immortalwrt/immortalwrt
@@ -21,6 +27,19 @@ env:
   WF_FILE: build-ax6s-nikki.yml
   # 编译完成后保留最近几次"成功"的运行记录, 失败/取消的不占名额
   KEEP_SUCCESS: 3
+  # ===== mihomo 内核版本策略 (三选一, 改这一行即可) =====
+  #   "" 或 feed   -> 跟随 nikki feed 定义的版本 [默认, 最稳]
+  #                    feeds 目录不缓存, 每次编译都会重新 clone
+  #                    OpenWrt-nikki 仓库 main 分支, 所以 nikki 插件与
+  #                    luci-app-nikki 恒为最新; feed 里 mihomo 的版本号
+  #                    由维护者人工 bump, 通常滞后 MetaCubeX 官方若干天
+  #   auto         -> 编译时自动查询 MetaCubeX/mihomo 最新正式 release
+  #                    (GitHub 的 latest 接口已自动排除 alpha/beta/draft)
+  #                    并覆盖 feed 里的版本号, 无需再回来手改本文件
+  #   v1.19.33     -> 手动钉死某个版本
+  # 三种情况下, 若目标版本与 feed 内置版本一致, 都不会改动 Makefile
+  # (保留 PKG_MIRROR_HASH 才能命中 dl 缓存里的源码包, 省掉一次 git clone)
+  MIHOMO_VERSION: ""
 
 # 清理历史运行记录需要 actions: write
 # 若仓库默认是只读权限, 清理步骤会全部返回 403, 需要到
@@ -118,6 +137,121 @@ jobs:
           echo "== 确认 Nikki 相关包已就位 =="
           ./scripts/feeds list -r nikki || true
 
+      # feeds 目录不缓存, 每次 job 都是全新拉取, 所以这里读到的就是
+      # 本次真正会编进固件的版本号。若它与 MetaCubeX/mihomo 官方 latest
+      # 不一致, 那是上游 feed 还没跟进, 跟 dl / ccache 缓存无关。
+      # 本步骤只做"决定用哪个版本", 真正的改写放在下一步。
+      - name: 解析 mihomo 内核版本策略
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd openwrt
+          f=feeds/nikki/mihomo-meta/Makefile
+          if [ ! -f "$f" ]; then
+            echo "::error::找不到 $f, 请检查 nikki feed 是否挂上"
+            exit 1
+          fi
+          feed_ver=$(grep -m1 '^PKG_VERSION:=' "$f" | cut -d= -f2)
+          for p in mihomo-meta mihomo-alpha; do
+            m=feeds/nikki/$p/Makefile
+            [ -f "$m" ] && echo "$p -> $(grep -m1 '^PKG_VERSION:=' "$m") | $(grep -m1 '^PKG_SOURCE_VERSION:=' "$m")"
+          done
+
+          tag=""
+          case "$MIHOMO_VERSION" in
+            ""|feed|FEED)
+              echo "策略: 跟随 nikki feed (当前 $feed_ver)"
+              ;;
+            auto|AUTO)
+              echo "策略: 自动跟随 MetaCubeX/mihomo 最新正式 release"
+              if grep -q '^CONFIG_PACKAGE_mihomo-alpha=y' "../$CONFIG_FILE"; then
+                echo "::warning::config 启用了 mihomo-alpha, 该包跟踪 alpha 分支而非 release tag, 自动跟随不适用, 跳过"
+              else
+                api=https://api.github.com/repos/MetaCubeX/mihomo/releases/latest
+                if [ -n "$GH_TOKEN" ]; then
+                  auth=(-H "Authorization: Bearer $GH_TOKEN")
+                else
+                  auth=()
+                fi
+                resp=""
+                for i in 1 2 3; do
+                  if resp=$(curl -sS --fail -m 30 \
+                              -H "Accept: application/vnd.github+json" \
+                              "${auth[@]}" "$api"); then
+                    break
+                  fi
+                  echo "  第 $i 次查询失败, 5 秒后重试"
+                  resp=""
+                  sleep 5
+                done
+                tag=$(printf '%s' "$resp" | jq -r '.tag_name // empty')
+                echo "  上游 latest release: ${tag:-查询失败}"
+                # 只认 v数字.数字.数字 这种正式版, 防止把测试标签编进固件
+                if ! printf '%s' "$tag" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+                  echo "::warning::未取到合法正式版 tag, 本次仍使用 feed 版本 $feed_ver"
+                  tag=""
+                fi
+              fi
+              ;;
+            *)
+              tag="$MIHOMO_VERSION"
+              echo "策略: 手动钉版本 $tag"
+              ;;
+          esac
+
+          # 目标版本与 feed 一致时不做任何改动: 保留 PKG_MIRROR_HASH
+          # 才能命中 dl 缓存里已下载的源码包, 省掉一次 git clone
+          if [ -n "$tag" ] && [ "${tag#v}" = "$feed_ver" ]; then
+            echo "目标版本与 feed 内置版本一致 ($feed_ver), 跳过覆盖, 复用 dl 缓存"
+            tag=""
+          fi
+
+          echo "MIHOMO_TAG=$tag" >> $GITHUB_ENV
+          {
+            echo "### mihomo 内核版本"
+            echo ""
+            echo "| 项 | 值 |"
+            echo "| --- | --- |"
+            echo "| 策略 | ${MIHOMO_VERSION:-feed} |"
+            echo "| nikki feed 内置 | $feed_ver |"
+            echo "| 本次实际编入 | ${tag:-$feed_ver} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # 只有上一步解析出 MIHOMO_TAG 时才改写 Makefile。
+      # 原理: 改 feed 里 mihomo-meta/Makefile 的三处字段
+      #   PKG_VERSION        -> 决定源码包文件名 dl/mihomo-meta-<ver>.tar.gz
+      #   PKG_SOURCE_VERSION -> 决定 git 拉取的 tag
+      #   PKG_BUILD_VERSION  -> 注入二进制里, 即刷机后 mihomo -v 显示的值
+      # 同时必须删掉 PKG_MIRROR_HASH: 它是旧版本 tar.gz 的 sha256,
+      # 留着会导致新版本下载完立刻报哈希不匹配
+      - name: 覆盖 mihomo 内核版本(按需)
+        run: |
+          cd openwrt
+          if [ -z "${MIHOMO_TAG:-}" ]; then
+            echo "无需覆盖, 沿用 feed 版本"
+            exit 0
+          fi
+          if grep -q '^CONFIG_PACKAGE_mihomo-alpha=y' "../$CONFIG_FILE"; then
+            echo "::warning::config 启用的是 mihomo-alpha, 版本覆盖只支持 mihomo-meta, 跳过"
+            exit 0
+          fi
+          # 改 feeds/ 下的真实文件, 不要用 package/feeds/ 下的软链,
+          # GNU sed -i 会把软链替换成普通文件, 虽然不影响编译但没必要
+          f=feeds/nikki/mihomo-meta/Makefile
+          if [ ! -f "$f" ]; then
+            echo "::error::找不到 $f, feeds 未正确安装"
+            exit 1
+          fi
+          ver="${MIHOMO_TAG#v}"
+          sed -i \
+            -e "s|^PKG_VERSION:=.*|PKG_VERSION:=$ver|" \
+            -e "s|^PKG_SOURCE_VERSION:=.*|PKG_SOURCE_VERSION:=$MIHOMO_TAG|" \
+            -e "s|^PKG_BUILD_VERSION:=.*|PKG_BUILD_VERSION:=$MIHOMO_TAG|" \
+            -e "/^PKG_MIRROR_HASH:=/d" \
+            "$f"
+          echo "== 覆盖后的版本定义 =="
+          grep -E '^(PKG_VERSION|PKG_SOURCE_VERSION|PKG_BUILD_VERSION):=' "$f"
+
       - name: 载入 config 与自定义文件
         run: |
           cd openwrt
@@ -173,7 +307,9 @@ jobs:
       - name: 上传固件
         uses: actions/upload-artifact@v4
         with:
-          name: immortalwrt-${{ env.REPO_BRANCH }}-ax6s-nikki-${{ env.BUILD_DATE }}-${{ env.SRC_COMMIT }}
+          # 带 run_number: upload-artifact@v4 不允许同名覆盖,
+          # 同一天触发两次(手动 dispatch 或定时撞车)时名字会重复而报错
+          name: immortalwrt-${{ env.REPO_BRANCH }}-ax6s-nikki-${{ env.BUILD_DATE }}-${{ env.SRC_COMMIT }}-r${{ github.run_number }}
           path: openwrt/dist/
           if-no-files-found: error
 
@@ -181,7 +317,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: build-log-nikki
+          name: build-log-nikki-r${{ github.run_number }}
           path: build.log
           if-no-files-found: ignore
 
