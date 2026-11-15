@@ -60,7 +60,7 @@ jobs:
 
     steps:
       - name: 检出仓库
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: 清理预装软件释放磁盘空间
         uses: jlumbroso/free-disk-space@main
@@ -115,7 +115,7 @@ jobs:
       # key 必须在两版 workflow 之间区分: ccache 只缓存 C/C++, 两版配置
       # 不同但会有大量相同目标的编译产物, 混用 key 会导致两边来回覆盖
       - name: 恢复 ccache 缓存
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: openwrt/.ccache
           key: ccache-ax6s-nikki-${{ env.REPO_BRANCH }}-${{ hashFiles('ax6s-immortalwrt-25.12-nikki.config') }}
@@ -124,7 +124,7 @@ jobs:
 
       # dl 目录纯累加来源码包, 两版共用即可, 但为避免相互挤出仍然分开
       - name: 恢复已下载的源码包
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: openwrt/dl
           key: dl-ax6s-nikki-${{ env.REPO_BRANCH }}
@@ -263,8 +263,11 @@ jobs:
           echo "== 核对: Nikki 三件套必须出现在生效配置里 =="
           grep -E '^CONFIG_PACKAGE_(nikki|luci-app-nikki|mihomo-meta)=' .config || true
 
+      # 注意用 v6 而不是 v5: v5 只是"初步支持" Node 24, 默认仍跑 Node 20,
+      # 弃用警告不会消失; v6 才把默认运行时切到 node24。v7 引入了 direct
+      # upload 等新特性, 这里用不上, 停在 v6 变动最小。
       - name: 上传最终生效配置(便于核对)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: ax6s-nikki-effective-config
           path: config-effective.diff
@@ -305,7 +308,7 @@ jobs:
           cp -f sha256sums ../../../../dist/ 2>/dev/null || true
 
       - name: 上传固件
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           # 带 run_number: upload-artifact@v4 不允许同名覆盖,
           # 同一天触发两次(手动 dispatch 或定时撞车)时名字会重复而报错
@@ -315,7 +318,7 @@ jobs:
 
       - name: 失败时上传编译日志
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: build-log-nikki-r${{ github.run_number }}
           path: build.log
