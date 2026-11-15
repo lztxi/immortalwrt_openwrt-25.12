@@ -39,7 +39,7 @@ jobs:
 
     steps:
       - name: 检出仓库
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: 清理预装软件释放磁盘空间
         uses: jlumbroso/free-disk-space@main
@@ -82,7 +82,7 @@ jobs:
       #    会覆盖环境变量, 所以只能缓存这个目录, ~/.ccache 永远用不上
       # key 用 config 文件哈希而不是 commit sha: 改 README 之类不会让缓存失效
       - name: 恢复 ccache 缓存
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: openwrt/.ccache
           key: ccache-ax6s-${{ env.REPO_BRANCH }}-${{ hashFiles('ax6s-immortalwrt-25.12.config') }}
@@ -90,7 +90,7 @@ jobs:
             ccache-ax6s-${{ env.REPO_BRANCH }}-
 
       - name: 恢复已下载的源码包
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: openwrt/dl
           key: dl-ax6s-${{ env.REPO_BRANCH }}
@@ -111,7 +111,7 @@ jobs:
           cat ../config-effective.diff
 
       - name: 上传最终生效配置(便于核对)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: ax6s-effective-config
           path: config-effective.diff
@@ -150,7 +150,7 @@ jobs:
           cp -f sha256sums ../../../../dist/ 2>/dev/null || true
 
       - name: 上传固件
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: immortalwrt-${{ env.REPO_BRANCH }}-ax6s-${{ env.BUILD_DATE }}-${{ env.SRC_COMMIT }}
           path: openwrt/dist/
@@ -158,7 +158,7 @@ jobs:
 
       - name: 失败时上传编译日志
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: build-log
           path: build.log
