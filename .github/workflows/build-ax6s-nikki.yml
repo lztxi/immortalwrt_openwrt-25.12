@@ -11,8 +11,8 @@ on:
   # 更新时本仓库是毫无变动的, 不加定时器就永远"自动"不起来。
   # cron 用的是 UTC, 下面这行 = 北京时间每周一早上 5 点。
   # 不需要自动重编就把这两行注释掉; 注意 Actions 用量, 每次约 1.5~3 小时。
-  schedule:
-    - cron: '0 21 * * 0'
+  #schedule:
+    #- cron: '0 21 * * 0'
 
 env:
   REPO_URL: https://github.com/immortalwrt/immortalwrt
